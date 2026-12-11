@@ -8,7 +8,7 @@ Three apps, all in region `eu-w1a`:
 | staging | `en-jf4twu` | `en-jf4twu@ssh.eu-w1a.frbit.app` |
 | main (production) | `en-j8qfex` | `en-j8qfex@ssh.eu-w1a.frbit.app` |
 
-All run PHP 8.5, which is why CI tests on 8.5 as well as the 8.4 the team develops on.
+All run PHP 8.5, which is why CI tests on 8.5.
 
 ## How a deploy works
 

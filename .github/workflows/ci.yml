@@ -16,11 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The newest stable PHP, which is what the fortrabbit apps run today. Following the release
-        # rather than pinning it means a deprecation is heard about when it lands, at the cost of a
-        # build that can go red without a commit — and `composer.json` requires ^8.4, so a major
-        # release stops the install rather than testing against something unsupported.
-        php: ['latest']
+        # What the fortrabbit apps run. 'latest' moved to 8.6 before the locked dependencies
+        # supported it, which stopped the install on every pull request.
+        php: ['8.5']
 
     name: Test (PHP ${{ matrix.php }})
 
