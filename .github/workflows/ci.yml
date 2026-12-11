@@ -2,35 +2,66 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, staging, development]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-test:
+  test:
     runs-on: ubuntu-latest
 
+    strategy:
+      fail-fast: false
+      matrix:
+        # What the fortrabbit apps run. 'latest' moved to 8.6 before the locked dependencies
+        # supported it, which stopped the install on every pull request.
+        php: ['8.5']
+
+    name: Test (PHP ${{ matrix.php }})
+
+    env:
+      APP_ENV: testing
+      # Nova is a paid package on a private Composer repository. The secret holds the whole
+      # auth.json document; Composer reads COMPOSER_AUTH natively, so nothing has to write a
+      # credentials file into the workspace.
+      COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+
+    services:
+      # The schema enforces "at most one platform organization" with a generated column,
+      # uniqueness folds through the collation, and a lost insert race is recognized by MySQL's own
+      # error number. SQLite would exercise none of that, so CI runs the real thing.
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: kompaz_test
+          MYSQL_ROOT_PASSWORD: kompaz
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pkompaz"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+      - uses: shivammathur/setup-php@v2
         with:
-          global-json-file: global.json
-          cache: true
-          cache-dependency-path: |
-            global.json
-            nuget.config
-            Directory.Packages.props
-            **/*.csproj
+          php-version: ${{ matrix.php }}
+          extensions: pdo_mysql, mbstring, intl, zip
+          coverage: none
 
-      - name: Restore
-        run: dotnet restore Kompaz.sln --configfile nuget.config
+      - uses: ramsey/composer-install@v4
 
-      - name: Build
-        run: dotnet build Kompaz.sln --configuration Release --no-restore
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
 
-      - name: Test
-        run: dotnet test Kompaz.sln --configuration Release --no-build
+      - run: composer check
+
+      - run: php artisan test

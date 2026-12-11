@@ -1,347 +1,257 @@
-# Deploying to Azure
+# Deploying to fortrabbit
 
-The develop environment runs the API as a container on Azure Container Apps, reached through the existing
-`igne-proxy`. Most of what it needs already existed in the Amulet subscription and is reused rather than
-duplicated.
+Three apps, all in region `eu-w1a`:
 
-```
-                 Cloudflare (igne.link)
-                          |
-              develop.kompaz.igne.link
-                          |
-                     igne-proxy            App Service B1, RG Igne, YARP
-                    /            \         routes by host and path
-   /{api,swagger,health}/**     /**
-            |                     |
-    ca-kompaz-api-develop   swa-kompaz-develop
-      (Container App)        (Static Web App)
-            |
-      igne-postgres          shared PostgreSQL 16, RG Igne
-```
-
-The API and the frontend share one origin, which is why CORS does not apply and `Cors:AllowedOrigins` is left
-empty. It also makes the frontend portable: moving it off Azure later is a one-line change to a proxy cluster
-address, with no DNS, certificate, CORS or token-audience consequences.
-
-## What is reused
-
-| Resource | Where | Why |
+| Environment | App | SSH |
 | --- | --- | --- |
-| `igne-postgres` | RG `Igne` | PostgreSQL 16 B1ms, already serving five other project databases |
-| `acrphase2` | RG `Phase2` | A second Basic registry would cost €4.35/month and buy nothing |
-| `igne-proxy` | RG `Igne` | Already the public front door, already holds the certificates |
+| development | `en-0efyj5` | `en-0efyj5@ssh.eu-w1a.frbit.app` |
+| staging | `en-jf4twu` | `en-jf4twu@ssh.eu-w1a.frbit.app` |
+| main (production) | `en-j8qfex` | `en-j8qfex@ssh.eu-w1a.frbit.app` |
 
-## What is created
+All run PHP 8.5, which is why CI tests on 8.5.
 
-All in resource group `Kompaz`, matching the per-project convention used by `Phase2`, `Stappenplan` and `ddp`.
+## How a deploy works
 
-| Resource | Notes |
-| --- | --- |
-| `id-kompaz-develop` | User-assigned identity. Reads the vault secrets |
-| `kv-kompaz-develop` | Key Vault, access-policy mode. Six secrets |
-| `cae-kompaz` | Container Apps environment, consumption-only — no standing charge |
-| `ca-kompaz-api-develop` | 0.5 vCPU / 1 GiB, one replica |
-| `st-kompazdevelop` | Storage account, Standard_LRS. Holds the `organization-logos` blob container |
-| `log-kompaz` | Log Analytics, 30-day retention |
-| `swa-kompaz-develop` | Static Web App, Free tier |
+fortrabbit is linked to this GitHub repository and deploys a branch on push. Nothing in CI pushes
+anything: merging is the deploy.
 
-Running cost is about **€13/month**, almost all of it the always-warm replica. See the bottom of this document.
+| Push to | Deploys | App |
+| --- | --- | --- |
+| `development` | development | `en-0efyj5` |
+| `staging` | staging | `en-jf4twu` |
+| `main` | production | `en-j8qfex` |
 
-Key Vault names are globally unique across all of Azure, so if `kv-kompaz-develop` is already taken the bootstrap
-script fails on the foundation deployment. Pass `-KeyVaultName` with something else and change the default in
-`infra/foundation.bicep` and `KEY_VAULT_NAME` in the deploy workflow to match.
+A release is promoted, never skipped ahead: feature branches merge into `development`, a pull
+request from `development` into `staging` ships it to staging, and a pull request from `staging`
+into `main` ships what staging already ran to production.
 
-## A permissions constraint that shapes all of this
+fortrabbit then builds a release: it runs Composer, runs the post-deploy script, and swaps the
+release in. The app ends up at **`/data/www`** — not `~/htdocs`, which is empty and misleading.
 
-The Owner role on this subscription carries an **ABAC condition** limiting which roles the holder may assign:
+`fortrabbit.yml` configures that build:
 
+- `composer.no-dev: true` — Pint, PHPStan and PHPUnit are the gate CI runs; a public host has no use
+  for a test runner.
+- `post: deploy.php` — only one post script runs and chaining is not supported, so everything that
+  has to happen after a deploy lives in that one file.
+- `sustained: [vendor, storage]` — the running app's own directories, carried from one release to
+  the next. See the storage section below; that second entry is load-bearing.
+- `composer.post-install-cmd` (in `composer.json`) publishes Nova's assets. That belongs to the
+  Composer phase for a reason — see below.
+
+`deploy.php` migrates and seeds, and does nothing else. It stops at the first failure and exits
+non-zero, so a release whose migrations did not apply is visible in the deploy log rather than at
+the first request.
+
+**The post-deploy script's file writes never reach the application.** It runs on the build node once
+the release has been assembled, so only what it changes *outside its own filesystem* takes effect:
+the database is shared, which is why migrating and seeding work there, while every file it writes is
+thrown away — silently, because the step still reports success. `sustained` does not help: it
+carries the running app's directories between releases and shares nothing with the build, so adding
+`public/vendor` to it publishes nothing. That was tried, and it is why the publish now runs as a
+Composer script instead — the Composer phase is the only one whose file writes become part of the
+release, as `bootstrap/cache/packages.php` arriving with every release shows.
+
+Getting this wrong is not subtle in its effect and very subtle in its cause: with no
+`public/vendor/nova/mix-manifest.json`, **every panel page answers 500** with `Mix manifest not
+found`, because Nova's layout resolves its assets through `mix()`, which throws rather than
+rendering an unstyled page. `/beheer/inloggen` keeps working — it is one of this application's own
+Blade views and reaches for no Nova asset — so the failure looks like it belongs to signing in.
+
+**Configuration is not cached in production, deliberately.** Warming it in `deploy.php` would write
+to a `bootstrap/cache` nothing serves, and would be wrong even if it landed: fortrabbit injects the
+runtime environment into the web processes, not into the build, so the cache would bake whatever the
+build node saw. `php artisan about --only=cache` reporting `NOT CACHED` is therefore expected. It
+also means `env()` outside `config/` still resolves on the deployed apps, which local development
+cannot rely on.
+
+**Migrations run there, not on boot.** Several web processes start at once, and each of them
+migrating would be several writers racing through one schema.
+
+### CI does not gate the deploy
+
+Because fortrabbit deploys on push rather than being triggered by a workflow, the tests and the
+release run *alongside* each other: a red build still ships. Work on a feature branch and open a
+pull request into `development`, where CI has to be green before merging — that, plus a branch
+protection rule, is what makes the gate real. A push straight to `development` bypasses it; so
+does one straight to `staging` or `main`, which is why those take promotions only.
+
+## What each app needs in its environment
+
+Set these in the fortrabbit dashboard. The platform injects `DB_*` itself once MySQL is attached, so
+those are not listed. Logos and pictures go to the local disk; uploaded videos go to an Azure blob
+container, whose connection string is the one storage setting to configure (see below).
+
+Development and production already have `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_URL` and their
+MySQL credentials.
+Only development has `NOVA_LICENSE_KEY`.
+
+Nova validates its licence against the domain the panel is served from, and production's `APP_URL`
+is still the default `en-j8qfex.eu-w1a.frbit.app`. If the licence is registered to
+the development frontend, `kompaz.develop.igne.link`, the panel will not render on production until
+production has its own domain.
+
+| Variable | Value | Without it |
+| --- | --- | --- |
+| `APP_KEY` | `php artisan key:generate --show` locally, then paste | nothing decrypts |
+| `APP_ENV` | `production` | the startup checks stay off |
+| `APP_DEBUG` | `false` | exception messages reach callers |
+| `APP_URL` | the API's own URL, e.g. `https://backend.kompaz.igne.link` | generated URLs point at localhost |
+| `NOVA_LICENSE_KEY` | the Nova licence, which Nova validates against the serving domain | the panel will not render |
+| `MAIL_MAILER` + `POSTMARK_TOKEN` | `postmark` and the Postmark server token, as on staging and the other backends | **refuses to boot** — `log` writes sign-in links into the log, and `postmark` without a token sends nothing |
+| or `MAIL_MAILER` + `MAIL_HOST` / `MAIL_PORT` / `MAIL_USERNAME` / `MAIL_PASSWORD` | `smtp` and a relay, as on development | the same |
+| `MAIL_FROM_ADDRESS` | the sender people will see | mail is rejected by the relay |
+| `FILESYSTEM_DISK` | `local` | — |
+| `AZURE_STORAGE_CONNECTION_STRING` | the storage account's connection string, from `az storage account show-connection-string -g Kompaz -n stkompazdevelop` (develop) | **refuses to boot** — uploaded videos have nowhere to go |
+| `AZURE_STORAGE_VIDEO_CONTAINER` | `videos` | — the default |
+| `FRONTEND_URL` | the public frontend, e.g. `https://kompaz.develop.igne.link` | invitation links point at `localhost:5173` |
+| `SESSION_DOMAIN` | unset — see below | — |
+| `SESSION_COOKIE` | `kompaz-<environment>-session` | — the default `kompaz-session` works, but is the same name in every environment |
+| `SESSION_DRIVER`, `CACHE_STORE` | `database` unless Redis is attached | files that do not survive a deploy |
+| `TRUSTED_PROXIES` | `*` | every client shares one rate-limit bucket |
+| `SEED_PLATFORM_ADMINISTRATOR_EMAIL` | `super@igne.nl`, or several addresses comma-separated — each is seeded as an invited platform administrator, and an address that already has a row is left alone | no first administrator, so nobody can invite anybody |
+| `API_DOCS_PUBLIC` | `true` to open `/docs/api` to anyone; omit to keep it closed | — a platform administrator can read it either way |
+
+**`FRONTEND_URL` is the public frontend, not this API.** Invitation links point there. Nova magic
+links are generated from `APP_URL` and return to `/beheer/sessie`, which asks for one click before
+it spends the link (so a mail scanner opening it spends nothing), then redirect to `/nova`.
+
+The application **refuses to start** on `MAIL_MAILER=log`, which would write sign-in links into the
+log, on `MAIL_MAILER=postmark` without `POSTMARK_TOKEN`, and without
+`AZURE_STORAGE_CONNECTION_STRING`. Postmark is sent through `coconutcraig/laravel-postmark`, which
+reads `POSTMARK_TOKEN` — not `POSTMARK_API_KEY`, Laravel's own default name. Set the connection string **before** deploying
+a release that has video uploads, or that release does not come up.
+
+### Cookies stay on the frontend's host
+
+A browser never talks to this application's own host. The frontend is built with
+`VITE_API_BASEURL=/api`, and IGNE's shared proxy ([`@igne-agency/proxy`](https://www.npmjs.com/package/@igne-agency/proxy))
+sends `/api`, `/sanctum` and the panel's paths (`/nova`, `/nova-api`, `/nova-vendor`, `/vendor/nova`,
+`/beheer`) on the frontend's hostname here, so the session and `XSRF-TOKEN` cookies are
+first-party to the frontend's host and **`SESSION_DOMAIN` stays unset**. The list of paths lives in
+`proxy/proxy.json` of the frontend repository: a new route prefix here needs a line there too. A host-only cookie is
+also the strictest one: set on a parent domain, it would be sent to every host beneath it, and
+since Laravel does not let `XSRF-TOKEN` be renamed, a second environment underneath would read
+whichever of the two the browser listed first and fail with a 419 at random.
+
+| Variable | Development (`en-0efyj5`) | Staging (`en-jf4twu`) |
+| --- | --- | --- |
+| `FRONTEND_URL` | `https://kompaz.develop.igne.link` | `https://kompaz.staging.igne.link` |
+| `APP_URL` | `https://backend.kompaz.igne.link` | `https://backend.kompaz.staging.igne.link` |
+| `SESSION_COOKIE` | — the default | `kompaz-staging-session` |
+| `TRUSTED_PROXIES` | `*` | `*` |
+
+Each has its own `APP_KEY`. Which backend the proxy sends those paths to is the `api` origin of each
+environment in the frontend's `proxy/proxy.json`.
+
+Hostnames follow the naming policy `<project>.<environment>.igne.link`: the frontend is
+`kompaz.develop.igne.link` and `kompaz.staging.igne.link`, served by IGNE's shared development and
+staging proxies under the wildcards `*.develop.igne.link` and `*.staging.igne.link`, so they need no
+DNS record of their own. This application keeps its own hostnames, `backend.kompaz.igne.link` and
+`backend.kompaz.staging.igne.link`: Cloudflare CNAMEs with the Cloudflare proxy off, so fortrabbit
+issues their certificates. The proxy reaches it there, and so does the panel's emailed sign-in link
+(`APP_URL`).
+
+**Headers.** The proxy adds `Strict-Transport-Security` and `X-Content-Type-Options` to every
+answer, and `X-Robots-Tag: noindex` on development and staging.
+
+## Where uploaded files live
+
+On the local disk, like the other backends — no object storage.
+
+That works here because fortrabbit's filesystem is not the ephemeral kind. The app runs from
+`/data/www`, its home is `/data/home`, and `/data` is a shared CephFS volume: persistent, and the
+same volume on every node, so a logo one process writes is readable by the next. `sustained: storage`
+in `fortrabbit.yml` is what carries the directory from one release to the next — **remove that entry
+and every uploaded logo goes with the next deploy.**
+
+Nothing is served from the disk directly. Files go to `storage/app/private`, which is not reachable
+over HTTP; a logo is read back through the API, which checks the caller's token first. There is no
+`storage:link`, and there should not be one.
+
+The stock `s3` disk is still in `config/filesystems.php` if the volume is ever outgrown. fortrabbit's
+own Object Storage is documented for its old platform only, and there it has no signed uploads, no
+CORS rules and no multipart upload — so an S3-compatible bucket would have to come from elsewhere.
+
+### Uploaded videos
+
+Not on the disk: a video is too large to pass through a PHP request, so it lives in a private Azure
+blob container (`videos`, in the storage account `stkompazdevelop` in resource group `Kompaz`,
+`westeurope`, Standard_LRS). The browser writes it there directly, in blocks, on a link the
+application signs; the application then reads its first bytes to confirm it is a video; and a
+player is redirected to a read-only link that expires. No video byte passes through fortrabbit.
+
+What the account needs, all of it in `infra/storage.bicep`:
+
+- **A private container.** Public access is off for the whole account; a signed link is the only
+  way in, and the application only signs one after the usual permission check.
+- **A CORS rule allowing `PUT` from the panel's and the frontend's origins** —
+  `https://kompaz.develop.igne.link` and `https://backend.kompaz.igne.link` on develop. Staging shares
+  the account and the container, so its two origins, `https://kompaz.staging.igne.link` and
+  `https://backend.kompaz.staging.igne.link`, are on the same rule. Sharing is safe because every
+  key is minted fresh and every delete starts from a row in the environment's own database —
+  nothing lists the container, so one environment cannot remove another's blob. Without it the
+  browser's upload fails on its preflight. Reading needs no rule.
+- **Shared-key access.** The application is not in Azure and has no managed identity; the account
+  key is what signs the links.
+
+Production has no storage account yet. `infra/storage.bicep` creates one; its header has the
+command. Its domain goes in `corsOrigins`.
+
+An upload somebody started and never saved is removed by the next upload anybody starts, once its
+link has expired — there is no scheduler to do it sooner.
+
+### Local video storage
+
+`docker compose up -d` starts Azurite next to MySQL, and `.env.example` already points at it. Once,
+create its container and CORS rule:
+
+```sh
+CS="$(grep ^AZURE_STORAGE_CONNECTION_STRING .env | cut -d= -f2- | tr -d '"')"
+az storage container create -n videos --connection-string "$CS"
+az storage cors add --services b --methods PUT OPTIONS --origins http://localhost:8000 \
+  --allowed-headers 'x-ms-*' content-type --exposed-headers etag --connection-string "$CS"
 ```
-@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals
-  {acdd72a7-3385-48ef-bd42-f606fba81ae7,   // Reader
-   b24988ac-6180-42a0-ab88-20f7382dd24c}   // Contributor
-```
 
-So `Key Vault Secrets User`, `Key Vault Secrets Officer` and `AcrPull` cannot be granted by anyone who would
-normally run the bootstrap script. Two design consequences follow, and neither is a preference:
+## Running behind fortrabbit's proxy
 
-- **The vault uses access policies, not RBAC.** A policy is a property of the vault resource, so it needs no role
-  assignment and reaches the same place.
-- **The container app pulls with the registry's admin credentials, not the managed identity.** The password is
-  itself a vault secret, so it is not in the template or the app definition. `acrphase2` already had the admin user
-  enabled, which is presumably why.
+Requests arrive through fortrabbit's routing layer. Unconfigured, every per-client decision keys on
+the proxy's address — so the whole deployment shares one rate-limit partition and HTTPS redirection
+loops.
 
-The GitHub deploy principal gets **Contributor** — allowed — on the `Kompaz` resource group and on the `acrphase2`
-resource. Contributor on a registry carries the push and pull data actions, which is what `az acr login` needs, so
-`AcrPush` is not required.
-
-If the condition is ever lifted, the cleaner arrangement is RBAC on the vault plus `AcrPull` for the identity, and
-the admin credentials can be turned off.
-
-One warning about diagnosing this yourself: Azure CLI 2.75 renders the authorization failure from
-`az deployment group create` and `validate` as **"The content for this response was already consumed"**, which
-looks like a client bug. `az deployment group what-if` reports the real error.
-
-## Why the deployment is in two stages
-
-`infra/foundation.bicep` creates the identity and the vault. `infra/app.bicep` creates everything else and
-references the secrets **by vault URI**, never by value.
-
-That split exists because a container app cannot start until its secrets exist, and the secrets cannot be written
-until the vault and its access policies exist. Keeping the values out of `app.bicep` is what makes it safe for CI to
-redeploy on every push: no secret passes through a deployment parameter, GitHub never holds the token signing key,
-and a redeploy that omits nothing cannot wipe anything.
-
-Resource names are defaults on the parameters, so only three values are ever passed at deploy time: `image`,
-`identityResourceId` and `keyVaultUri`.
+`TRUSTED_PROXIES=*` is correct here, because a fortrabbit app is unreachable except through that
+proxy. Nothing is believed unless named, so leaving it empty is the safe default and setting it is a
+deliberate statement about the topology.
 
 ## First run
 
-Prerequisites: Azure CLI logged in as someone who can assign the Contributor role on this subscription, and a
-Mailtrap sandbox inbox.
-
-```powershell
-./scripts/bootstrap-azure.ps1 `
-    -MailtrapUserName <inbox-username> `
-    -MailtrapPassword <inbox-password> `
-    -PostgresAdminPassword <igne-admin-password>
-```
-
-There is a bash equivalent for Linux, WSL and CI. The two do the same steps in the same order and either is
-fine; keep them in step when one changes.
-
-```bash
-./scripts/bootstrap-azure.sh     --mailtrap-username <inbox-username>     --mailtrap-password <inbox-password>     --postgres-admin-password <igne-admin-password>
-```
-
-The script is idempotent and can be re-run. It:
-
-1. Creates the `Kompaz` resource group.
-2. Deploys `foundation.bicep`, creating the identity, the vault and the storage account, with access policies
-   giving the identity read access to secrets and the person running it write access.
-3. Reads `acrphase2`'s admin credentials, which is how the container app authenticates to the registry.
-4. Creates the `develop-kompaz` database and a `kompaz` login role on `igne-postgres`.
-5. Writes six secrets to the vault, including the storage account key it reads back from the account itself.
-6. Registers the GitHub OIDC application and federated credentials, and prints the three repository secrets to set.
-7. Builds the first image with `az acr build` and deploys `app.bicep`.
-
-**Re-running never regenerates the signing key.** It is created only when absent, because rotating it invalidates
-every access and refresh token in circulation. The same applies to the database password. The Mailtrap credentials
-*are* overwritten each run, since they are passed in, and so is the storage connection string — it is read back
-from the account, so re-running is also how a rotated account key reaches the application.
-
-### Uploaded files
-
-Organization logos are kept in the `organization-logos` blob container, not in the database: the row records a
-storage key and the bytes live in the container. Two consequences worth knowing before touching either:
-
-- **The application authenticates with the account key, not the managed identity.** That is not a preference —
-  `Storage Blob Data Contributor` needs a role assignment this subscription's constrained Owner cannot make, the
-  same reason the registry uses admin credentials. The key is a vault secret resolved by the identity, so it is
-  not stored in the clear anywhere.
-- **`Storage:ConnectionString` is mandatory outside Development.** Without it the application refuses to start,
-  rather than falling back to the container's own filesystem — which every revision replaces and no two replicas
-  share, so logos would silently disappear. On a developer machine the fallback is the point: files land under
-  `src/Presentation/uploads/` and no emulator is needed.
-
-Nothing is served straight from the container, and public access is off: reads go through
-`GET /api/organizations/{id}/logo`, which checks the caller's token first. A deletion removes the row in its
-transaction and the blob afterwards, so a storage failure leaves an orphaned file — logged with its key — rather
-than a row pointing at nothing.
-
-Omit `-PostgresAdminPassword` and the script prints the role SQL to run by hand instead.
-
-### Repository configuration
-
-If the [GitHub CLI](https://cli.github.com) is installed and authenticated, the script does this itself. Otherwise
-it prints what to do and you can re-run it later — everything is idempotent.
-
-```powershell
-winget install --id GitHub.cli
-gh auth login
-```
-
-Two things are needed on the repository:
-
-**An environment named `develop`.** The deploy job targets it, which makes the OIDC token's subject
-`repo:StichtingKOMPAZ/KOMPAZ-web-backend:environment:develop`. One of the federated credentials is scoped to
-exactly that string, so if the environment does not exist the login step fails with "no matching federated identity
-record found" — which does not obviously point at a missing environment.
-
-**Three repository secrets.** These are identifiers, not credentials; the federated credential means there is no
-client secret anywhere.
-
-| Secret | Value |
-| --- | --- |
-| `AZURE_CLIENT_ID` | Application id of `kompaz-web-backend-deploy`, printed by the script |
-| `AZURE_TENANT_ID` | `d7dbcda8-3e68-4d09-ab2f-204ad76bca27` |
-| `AZURE_SUBSCRIPTION_ID` | `a71fe690-e0f5-4d62-9990-1ab15fefc2b9` |
-
-The script registers a second federated credential for `ref:refs/heads/main`. It is unused while the deploy job
-declares an environment, and is there so a job without one still authenticates.
-
-**Four credentials get registered, not two.** GitHub may present either of two subject formats, and which one it
-uses is not something this repository controls:
-
-```
-repo:StichtingKOMPAZ/KOMPAZ-web-backend:environment:develop
-repo:StichtingKOMPAZ@324818359/KOMPAZ-web-backend@1356901373:environment:develop
-```
-
-The second embeds the numeric organisation and repository ids — GitHub's *immutable subject claim*, which exists
-so that a deleted org or repo name cannot be re-registered by someone else and inherit the trust relationship.
-This deployment presented the second form, and the login step failed with:
-
-```
-AADSTS700213: No matching federated identity record found for presented assertion subject ...
-```
-
-which is easy to misread, because the subject it names looks almost identical to one already registered. Both
-forms are now registered for both subjects. If it ever happens again, the error text contains the exact subject
-to add:
-
-```bash
-az ad app federated-credential list --id <appId> --query "[].subject" -o tsv
-```
-
-## Wiring up the proxy
-
-This step needs the container app's FQDN, so it happens after the first deploy:
-
-```bash
-az containerapp show -g Kompaz -n ca-kompaz-api-develop --query properties.configuration.ingress.fqdn -o tsv
-az staticwebapp show -g Kompaz -n swa-kompaz-develop --query defaultHostname -o tsv
-```
-
-`igne-proxy` lives at `bitbucket.org/igne/igne-proxy`, deploys from a **manually triggered** pipeline, and keeps its
-routes in `appsettings.Production.json`. Add two routes and two clusters, substituting the hostnames above:
-
-```jsonc
-// ReverseProxy.Routes
-"kompaz_develop_back": {
-  "ClusterId": "kompaz_develop_back",
-  "Match": {
-    "Path": "/{prefix:regex(api|swagger|health)}/{**remainder}",
-    "Hosts": [ "develop.kompaz.igne.link" ]
-  }
-},
-"kompaz_develop_web": {
-  "ClusterId": "kompaz_develop_web",
-  "Match": {
-    "Hosts": [ "develop.kompaz.igne.link" ]
-  }
-},
-
-// ReverseProxy.Clusters
-"kompaz_develop_back": {
-  "HttpRequest": { "ActivityTimeout": "00:10:00" },
-  "Destinations": {
-    "first": { "Address": "https://<container-app-fqdn>/" }
-  }
-},
-"kompaz_develop_web": {
-  "Destinations": {
-    "first": { "Address": "https://<static-web-app-hostname>/" }
-  }
-}
-```
-
-The route without a `Path` is the catch-all and must come after the API route, matching how `demo.p2epd.nl` is
-already configured. YARP replaces the `Host` header with the destination's own by default, which is exactly what
-both Container Apps and Static Web Apps need to route the request.
-
-### DNS and the certificate
-
-Add `develop.kompaz.igne.link` as a custom domain on `igne-proxy` and point Cloudflare at
-`igne-proxy.azurewebsites.net`. A free **App Service Managed Certificate** is simpler than the existing
-Let's Encrypt acme-challenge-to-blob-storage arrangement and renews itself; it requires the Cloudflare record to be
-**unproxied** (grey cloud). If you want the orange cloud, use a Cloudflare Origin Certificate with Full (strict)
-instead.
-
-## Measuring `ForwardLimit` — do not skip this
-
-`appsettings.Develop.json` ships `ForwardedHeaders:ForwardLimit` at `1`, which is almost certainly **too low**.
-
-There are now up to four hops in front of the app — Cloudflare, the App Service front end, YARP, and the Container
-Apps Envoy ingress — and each may append to `X-Forwarded-For`. `ForwardLimit` is how many entries the middleware
-walks back from the right. Too low and it stops on a proxy address, so every caller in the world shares a single
-rate-limit partition and the sign-in budget becomes five links per five minutes for the entire deployment. Too high
-and it walks into attacker-supplied entries.
-
-It ships at 1 because under-trusting is the safe direction to be wrong in. Correct it by measurement, not
-arithmetic:
-
-1. Temporarily raise logging: `Logging:LogLevel:Microsoft.AspNetCore.HttpOverrides` to `Debug`.
-2. Make a request from a known public IP through `https://develop.kompaz.igne.link/api/...`.
-3. The middleware logs the full `X-Forwarded-For` chain it received. Count the position of your real address from
-   the right; that count is `ForwardLimit`.
-4. Set it, redeploy, and confirm two different clients get separate rate-limit budgets.
-
-Note also that `igne-proxy` sets `ForwardedHeadersOptions.AllowedHosts` to loopback and registers no
-`KnownProxies`, so what it believes about the caller — and therefore what it passes on — is not obvious from
-reading its configuration. Measure rather than reason.
+1. Create the app and attach **MySQL**.
+2. Set the environment variables above.
+3. Add the CI deploy key to the app's SSH keys.
+4. Push. The build migrates and seeds, planting the platform organization and its first
+   administrator as `Invited`.
+5. `super@igne.nl` visits `/beheer/inloggen`, asks for a sign-in link, and opens Nova by redeeming it.
 
 ## Verifying a deployment
 
-Beyond a green pipeline, run the actual auth flow:
-
-```bash
-curl -X POST https://develop.kompaz.igne.link/api/auth/magic-link \
-  -H 'Content-Type: application/json' -d '{"email":"admin@kompaz.local"}'      # 202
-
-# read the link out of the Mailtrap inbox, then
-curl -X POST https://develop.kompaz.igne.link/api/auth/tokens \
-  -H 'Content-Type: application/json' -d '{"token":"<from the link>"}'         # 200 + session
-
-curl https://develop.kompaz.igne.link/api/auth/me -H 'Authorization: Bearer <accessToken>'
+```sh
+ssh en-0efyj5@ssh.eu-w1a.frbit.app 'php artisan about --only=environment'
+curl -i https://<app-url>/up
+curl -I https://<app-url>/beheer/inloggen
 ```
-
-Swagger is on in this environment at `/swagger`.
 
 ## Rolling back
 
-Deployments are by immutable commit SHA, so a rollback is a redeploy of the previous tag:
-
-```bash
-az containerapp update -g Kompaz -n ca-kompaz-api-develop \
-  --image acrphase2.azurecr.io/kompaz-web-backend:<previous-sha>
-```
-
-Or activate the previous revision directly with `az containerapp revision activate`. Note that a rollback does
-**not** undo an EF migration — if the bad deploy migrated the schema, the older image will refuse to start against
-a database ahead of it.
+fortrabbit keeps previous releases and can activate one from the dashboard. A rollback does **not**
+reverse a migration: the schema is forward-only, so a release that changed it needs a forward fix
+rather than a rollback.
 
 ## Things deliberately not done
 
-- **Private networking for PostgreSQL.** The server is public with a firewall, including an
-  allow-all-Azure-services rule, which is how the other five projects already reach it.
-- **Locking the Container Apps ingress down.** `ForwardedHeaders:TrustAnyProxy` is `true`, so anyone reaching the
-  container app's own FQDN directly can spoof `X-Forwarded-For` and evade the rate limiter. The fix is
-  `ipSecurityRestrictions` on the ingress allowing only `igne-proxy`'s 32 possible outbound addresses — free, but
-  brittle, and the list changes if the plan moves. Acceptable for develop; not beyond it.
-- **Application Insights or OpenTelemetry.** The app has neither package. Container stdout reaches Log Analytics.
-- **A separate migration step.** `Database:MigrateOnStartup` is `true` and the app runs a single replica, which is
-  safe. Above one replica, turn it off and run `dotnet ef database update` as its own step.
-- **Staging and production.** The templates are parameterised; a second environment is another resource group and
-  another parameter set.
-
-## Cost
-
-West Europe, EUR, excluding VAT, from the Azure retail price API.
-
-| Line | €/month |
-| --- | ---: |
-| Container app — vCPU, 0.5 × 1 replica at the idle rate, after the 180k vCPU-second free grant | 3.90 |
-| Container app — memory, 1 GiB, after the 360k GiB-second free grant | 7.79 |
-| Log Analytics ingestion, ~0.5 GB | ~1.50 |
-| Key Vault, a few hundred operations | ~0 |
-| Container Apps environment, Static Web App Free, managed identity | 0 |
-| PostgreSQL, registry, proxy — all reused | 0 |
-| **Total** | **~13.19** |
-
-Two things to know about that figure. The free grants are **per subscription**, shared with anything else running
-on Container Apps in it. And the vCPU line assumes the replica is mostly idle, which is the whole point of a
-develop environment — a genuinely busy container bills vCPU at 8.6× the idle rate, taking the total to roughly €43.
-
-Setting `minReplicas` to `0` removes €11.69 of that, at the cost of a cold start that includes the EF migration
-check. The deploy workflow's health gate expects a running replica, so it needs adjusting first: a scaled-to-zero
-revision reports `ScaledToZero` and `None` rather than `Running` and `Healthy`.
+- **No queue worker.** Every reaction — three emails and one file deletion — runs in the request
+  after the commit. A worker needs the Professional stack, and adding one before there is work to
+  put on it would be infrastructure with no job. When one arrives, the listeners are already
+  dispatched after commit and are safe to move onto a queue.
+- **No scheduler.** Nothing runs on a timer. Expired tokens are refused by the conditions on their
+  claim rather than swept up by a cron, and an abandoned video upload is removed by the next upload
+  somebody starts.

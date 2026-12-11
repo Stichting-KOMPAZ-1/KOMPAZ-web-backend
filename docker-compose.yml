@@ -1,33 +1,46 @@
+# The development database. Published on 3307 rather than 3306 so it cannot collide with a MySQL
+# somebody already runs locally. And Azurite, which stands in for the Azure blob container uploaded
+# videos are kept in; see "Local video storage" in docs/deployment.md for the one-time setup.
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: postgres
-    restart: unless-stopped
+  mysql:
+    image: mysql:8.4
+    container_name: kompaz-mysql
+    restart: "no"
+    mem_limit: 2g
+    mem_reservation: 512m
+    memswap_limit: 3g
+    cpus: 2.0
     ports:
-      - '127.0.0.1:5433:5432'
-    volumes:
-      - postgres:/var/lib/postgresql/data
+      - '3307:3306'
     environment:
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: kompaz
+      MYSQL_DATABASE: kompaz
+      MYSQL_USER: kompaz
+      MYSQL_PASSWORD: kompaz
+      MYSQL_ROOT_PASSWORD: kompaz
+    volumes:
+      - kompaz-mysql:/var/lib/mysql
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres -d kompaz']
+      test: ['CMD', 'mysqladmin', 'ping', '-h', 'localhost', '-pkompaz']
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
 
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite
-    container_name: azurite
-    restart: unless-stopped
-    hostname: azurite
+    container_name: kompaz-azurite
+    restart: "no"
+    mem_limit: 512m
+    mem_reservation: 128m
+    memswap_limit: 768m
+    cpus: 1.0
+    # Blob only. The API version check is skipped because the SDK can be newer than the emulator,
+    # and nothing here depends on a feature Azurite lacks.
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --location /data --skipApiVersionCheck
     ports:
-      - "127.0.0.1:20000:10000"
-      - "127.0.0.1:20001:10001"
-      - "127.0.0.1:20002:10002"
+      - '10000:10000'
     volumes:
-      - azurite:/data
+      - kompaz-azurite:/data
 
 volumes:
-  postgres:
-  azurite:
+  kompaz-mysql:
+  kompaz-azurite:
