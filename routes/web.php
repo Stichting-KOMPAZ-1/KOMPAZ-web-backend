@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\Route;
 | sends email, and it is reachable by anybody who finds the URL.
 */
 
+Route::redirect('/beheer', '/nova');
+
 Route::middleware('web')->group(function (): void {
     Route::get('/beheer/inloggen', [NovaSignInController::class, 'show'])->name('nova.sign-in');
 
