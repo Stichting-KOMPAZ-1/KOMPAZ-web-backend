@@ -68,6 +68,7 @@ final class NovaServiceProvider extends NovaApplicationServiceProvider
         // one. Each resource answers `authorizedToViewAny` for exactly one of them, and Nova drops
         // a menu item the operator may not see.
         Nova::mainMenu(fn (): array => [
+            MenuItem::externalLink('Naar de bibliotheek', (string) config('kompaz.frontend_url')),
             MenuSection::make('Beheer', [
                 MenuItem::resource(UserResource::class),
                 // An organization administrator has one organization, reached from their own
