@@ -194,6 +194,15 @@ final class NovaTenantScopeTest extends TestCase
         $this->assertContains('/nova/resources/organizations', $this->menuPaths());
     }
 
+    #[Test]
+    public function the_menu_leads_back_to_the_frontend(): void
+    {
+        config(['kompaz.frontend_url' => 'https://app.example.com']);
+        $this->signedInAdministrator();
+
+        $this->assertContains('https://app.example.com', $this->menuPaths());
+    }
+
     /** The role picker offers an organization administrator nothing the use case would refuse. */
     #[Test]
     public function the_invite_form_offers_an_organization_administrator_no_platform_role(): void
