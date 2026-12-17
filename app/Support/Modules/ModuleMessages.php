@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support\Modules;
 
 use App\Models\CarouselSlide;
+use App\Models\ELearning;
 use App\Support\Links\WebAddress;
 
 /**
@@ -32,6 +33,12 @@ final class ModuleMessages
         .'Mogelijke gelinkte modules worden hierbij NIET verwijderd.';
 
     public const string E_LEARNING_DELETED = 'De e-learning is verwijderd.';
+
+    /** What an operator reads before duplicating a course: what is copied, and what is not. */
+    public const string DUPLICATE_E_LEARNING_EXPLANATION = 'De e-learning wordt gekopieerd met alle hoofdstukken, '
+        .'onderdelen, afbeeldingen en video\'s. De kopie wordt nog niet aan modules gekoppeld.';
+
+    public const string E_LEARNING_DUPLICATED = 'De e-learning is gedupliceerd.';
 
     /** What a picture block added to a step without a picture is refused with. */
     public const string BLOCK_NEEDS_IMAGE = 'Upload een afbeelding voor dit blok.';
@@ -102,6 +109,14 @@ final class ModuleMessages
         return $modules === 1
             ? 'Deze categorie wordt nog gebruikt door 1 module. Kies daar eerst een andere categorie.'
             : sprintf('Deze categorie wordt nog gebruikt door %d modules. Kies daar eerst een andere categorie.', $modules);
+    }
+
+    /** The name a copy of a course is offered, cut so that it still fits the column. */
+    public static function nameOfCopy(string $name): string
+    {
+        $suffix = ' (kopie)';
+
+        return mb_substr($name, 0, ELearning::MAXIMUM_NAME_LENGTH - mb_strlen($suffix)).$suffix;
     }
 
     /** How many videos one module or one organization's copy of it may carry. */

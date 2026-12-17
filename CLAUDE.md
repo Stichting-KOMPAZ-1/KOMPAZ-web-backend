@@ -393,6 +393,9 @@ php artisan migrate --seed                # schema, the platform organization, i
   does, and never answer a bare `true`. Deletes and actions were never affected — Nova filters
   those rows through `authorizedToDelete` and answers 200 either way, so a test proves a refused
   delete by the row still being there.
+- **Nova's own "Dupliceren" copies a form, not what hangs under the record.** An e-learning came out
+  without its chapters, so it is off there and `Actions\DuplicateELearning` copies the whole tree.
+  A copy owns copies of the files too: two rows on one key would each delete the other's bytes.
 - **Nova's own repeater preset cannot hold a step's blocks.** It matches a row to its repeatable by
   model class, so three kinds of block over one model all read back as the first kind; and it
   removes rows with a query delete, which no model event sees, so a removed picture's bytes would
