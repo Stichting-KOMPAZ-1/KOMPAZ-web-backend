@@ -15,7 +15,9 @@ use App\Models\Module;
 use App\Models\Organization;
 use App\Models\Step;
 use App\Models\User;
+use App\Nova\Actions\DuplicateChapter;
 use App\Nova\Actions\DuplicateELearning;
+use App\Nova\Actions\DuplicateStep;
 use App\Support\Modules\BlockCheckboxes;
 use App\Support\Modules\BlockTable;
 use App\Support\Videos\VideoStorage;
@@ -28,10 +30,10 @@ use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
 
 /**
- * Duplicating a course from the panel copies what is in it. Nova's own duplicate copied the name
- * and the picture and left the chapters behind.
+ * Duplicating a course, a chapter or a step from the panel copies what is in it. Nova's own copied
+ * the form: a course without its chapters, a step without its blocks.
  */
-final class DuplicateELearningTest extends TestCase
+final class DuplicateContentTest extends TestCase
 {
     use RefreshDatabase;
 
@@ -171,6 +173,72 @@ final class DuplicateELearningTest extends TestCase
         $this->assertContains(app(DuplicateELearning::class)->uriKey(), $offered);
 
         $this->getJson('/nova-api/e-learnings/creation-fields?fromResourceId='.$course->getKey())->assertForbidden();
+    }
+
+    #[Test]
+    public function a_chapter_is_copied_whole_to_the_end_of_its_course(): void
+    {
+        $this->signedInOperator();
+        $course = $this->courseWithEveryKindOfBlock();
+        $chapter = $course->chapters()->where('is_summary', false)->sole();
+
+        $this->post(
+            '/nova-api/chapters/action?action='.app(DuplicateChapter::class)->uriKey(),
+            ['resources' => (string) $chapter->getKey(), 'name' => 'Nog eens voorbereiden'],
+            ['Accept' => 'application/json'],
+        )->assertOk();
+
+        $copy = Chapter::query()->where('name', 'Nog eens voorbereiden')->sole();
+
+        $this->assertSame($course->getKey(), $copy->e_learning_id);
+        $this->assertSame($chapter->position + 1, $copy->position);
+        $this->assertSame($chapter->description, $copy->description);
+        $this->assertSame($chapter->steps->pluck('name')->all(), $copy->steps->pluck('name')->all());
+        $this->assertCount(6, $copy->steps[0]->blocks);
+        $this->assertCount(2, $copy->discardableKeys());
+        $this->assertSame([], array_intersect($chapter->discardableKeys(), $copy->discardableKeys()));
+    }
+
+    #[Test]
+    public function a_step_is_copied_with_its_blocks_to_the_end_of_its_chapter(): void
+    {
+        $this->signedInOperator();
+        $course = $this->courseWithEveryKindOfBlock();
+        $step = $course->chapters()->where('is_summary', false)->sole()->steps[0];
+
+        $this->post(
+            '/nova-api/steps/action?action='.app(DuplicateStep::class)->uriKey(),
+            ['resources' => (string) $step->getKey(), 'name' => 'Nog een keer'],
+            ['Accept' => 'application/json'],
+        )->assertOk();
+
+        $copy = Step::query()->where('name', 'Nog een keer')->sole();
+
+        $this->assertSame($step->chapter_id, $copy->chapter_id);
+        $this->assertSame(2, $copy->position);
+        $this->assertSame($step->blocks->pluck('type')->all(), $copy->blocks->pluck('type')->all());
+        $this->assertSame($step->blocks->pluck('body')->all(), $copy->blocks->pluck('body')->all());
+        $this->assertSame([], array_intersect($step->discardableKeys(), $copy->discardableKeys()));
+    }
+
+    #[Test]
+    public function novas_own_duplicate_is_gone_from_chapters_and_steps(): void
+    {
+        $this->signedInOperator();
+        $step = Step::factory()->create();
+
+        $tables = [
+            '/nova-api/chapters?viaResource=e-learnings&viaRelationship=chapters&viaResourceId='.$step->chapter->e_learning_id => DuplicateChapter::class,
+            '/nova-api/steps?viaResource=chapters&viaRelationship=steps&viaResourceId='.$step->chapter_id => DuplicateStep::class,
+        ];
+
+        foreach ($tables as $address => $action) {
+            $row = $this->getJson($address)->assertOk()->json('resources.0');
+
+            $this->assertIsArray($row);
+            $this->assertFalse($row['authorizedToReplicate']);
+            $this->assertContains(app($action)->uriKey(), array_column($row['actions'], 'uriKey'));
+        }
     }
 
     /** @return TestResponse<Response> */

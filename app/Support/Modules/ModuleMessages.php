@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Support\Modules;
 
 use App\Models\CarouselSlide;
-use App\Models\ELearning;
 use App\Support\Links\WebAddress;
 
 /**
@@ -39,6 +38,16 @@ final class ModuleMessages
         .'onderdelen, afbeeldingen en video\'s. De kopie wordt nog niet aan modules gekoppeld.';
 
     public const string E_LEARNING_DUPLICATED = 'De e-learning is gedupliceerd.';
+
+    public const string DUPLICATE_CHAPTER_EXPLANATION = 'Het hoofdstuk wordt gekopieerd met alle onderdelen, afbeeldingen '
+        .'en video\'s. De kopie komt achteraan in dezelfde e-learning.';
+
+    public const string CHAPTER_DUPLICATED = 'Het hoofdstuk is gedupliceerd.';
+
+    public const string DUPLICATE_STEP_EXPLANATION = 'Het onderdeel wordt gekopieerd met alle inhoud, afbeeldingen '
+        .'en video\'s. De kopie komt achteraan in hetzelfde hoofdstuk.';
+
+    public const string STEP_DUPLICATED = 'Het onderdeel is gedupliceerd.';
 
     /** What a picture block added to a step without a picture is refused with. */
     public const string BLOCK_NEEDS_IMAGE = 'Upload een afbeelding voor dit blok.';
@@ -111,12 +120,12 @@ final class ModuleMessages
             : sprintf('Deze categorie wordt nog gebruikt door %d modules. Kies daar eerst een andere categorie.', $modules);
     }
 
-    /** The name a copy of a course is offered, cut so that it still fits the column. */
-    public static function nameOfCopy(string $name): string
+    /** The name a copy is offered, cut so that it still fits the column it is for. */
+    public static function nameOfCopy(string $name, int $maximum): string
     {
         $suffix = ' (kopie)';
 
-        return mb_substr($name, 0, ELearning::MAXIMUM_NAME_LENGTH - mb_strlen($suffix)).$suffix;
+        return mb_substr($name, 0, $maximum - mb_strlen($suffix)).$suffix;
     }
 
     /** How many videos one module or one organization's copy of it may carry. */

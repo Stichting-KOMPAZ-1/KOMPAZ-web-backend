@@ -59,7 +59,7 @@ final class DuplicateELearning extends Action
 
         return [
             Text::make('Naam', 'name')
-                ->default($eLearning === null ? null : ModuleMessages::nameOfCopy($eLearning->name))
+                ->default($eLearning === null ? null : ModuleMessages::nameOfCopy($eLearning->name, ELearning::MAXIMUM_NAME_LENGTH))
                 ->rules(ContentRules::eLearningName()),
         ];
     }
