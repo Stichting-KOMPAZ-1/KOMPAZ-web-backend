@@ -33,9 +33,13 @@ final class ModuleMessages
 
     public const string E_LEARNING_DELETED = 'De e-learning is verwijderd.';
 
-    /** What an operator reads before duplicating a course: what is copied, and what is not. */
+    /** What an operator reads before duplicating a course: what is copied. */
     public const string DUPLICATE_E_LEARNING_EXPLANATION = 'De e-learning wordt gekopieerd met alle hoofdstukken, '
-        .'onderdelen, afbeeldingen en video\'s. De kopie wordt nog niet aan modules gekoppeld.';
+        .'onderdelen, afbeeldingen en video\'s.';
+
+    /** Under the modules: linking the copy is what makes it visible. */
+    public const string DUPLICATE_E_LEARNING_MODULES = 'De kopie is direct zichtbaar in de aangevinkte modules. '
+        .'Vink ze uit om de kopie eerst aan te passen.';
 
     public const string E_LEARNING_DUPLICATED = 'De e-learning is gedupliceerd.';
 

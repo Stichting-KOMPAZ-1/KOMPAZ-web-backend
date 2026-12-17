@@ -40,7 +40,7 @@ final class ContentCopy
 
     private function __construct() {}
 
-    /** Linked to no module, and with a slug of its own made from its new name. */
+    /** With a slug of its own, made from its new name. Which modules show it is the caller's to say. */
     public static function ofELearning(ELearning $eLearning, string $name): ELearning
     {
         // Read afresh, here and below: a model from a listing carries counts, which are not

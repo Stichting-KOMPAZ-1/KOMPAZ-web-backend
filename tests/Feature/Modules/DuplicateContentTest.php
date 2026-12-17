@@ -61,9 +61,40 @@ final class DuplicateContentTest extends TestCase
         $this->assertSame($this->contentOf($course), $this->contentOf($copy));
         $this->assertCount(2, $copy->chapters);
 
-        // Not shown to anybody until an operator links it.
+        // No module was ticked, so nobody reads it yet.
         $this->assertCount(1, $course->modules()->get());
         $this->assertCount(0, $copy->modules);
+    }
+
+    #[Test]
+    public function the_dialog_opens_on_the_modules_of_the_course_and_links_what_is_ticked(): void
+    {
+        $this->signedInOperator();
+        $course = $this->courseWithEveryKindOfBlock();
+        $linked = (string) $course->modules()->sole()->getKey();
+        $other = (string) Module::factory()->create()->getKey();
+
+        $actions = $this->getJson('/nova-api/e-learnings/actions?resourceId='.$course->getKey())->assertOk()->json('actions');
+        $this->assertIsArray($actions);
+
+        $dialog = collect($actions)->firstWhere('uriKey', app(DuplicateELearning::class)->uriKey());
+        $this->assertIsArray($dialog);
+        $offered = $dialog['fields'][1];
+        $this->assertEquals([$linked => true, $other => false], $offered['value']);
+
+        // From the row's own menu, which the table carries with it, as well as from the course's page.
+        $row = $this->getJson('/nova-api/e-learnings')->assertOk()->json('resources.0.actions');
+        $this->assertIsArray($row);
+        $inline = collect($row)->firstWhere('uriKey', app(DuplicateELearning::class)->uriKey());
+        $this->assertIsArray($inline);
+        $this->assertSame('Prikken (kopie)', $inline['fields'][0]['value']);
+        $this->assertEquals($offered['value'], $inline['fields'][1]['value']);
+
+        $this->duplicate($course, 'Kopie', $offered['value'])->assertOk();
+
+        $copy = ELearning::query()->where('name', 'Kopie')->sole();
+        $this->assertSame([$linked], $copy->modules()->pluck('modules.id')->all());
+        $this->assertSame([$linked], $course->modules()->pluck('modules.id')->all());
     }
 
     #[Test]
@@ -241,12 +272,15 @@ final class DuplicateContentTest extends TestCase
         }
     }
 
-    /** @return TestResponse<Response> */
-    private function duplicate(ELearning $course, string $name): TestResponse
+    /**
+     * @param  array<string, bool>  $modules
+     * @return TestResponse<Response>
+     */
+    private function duplicate(ELearning $course, string $name, array $modules = []): TestResponse
     {
         return $this->post(
             '/nova-api/e-learnings/action?action='.app(DuplicateELearning::class)->uriKey(),
-            ['resources' => (string) $course->getKey(), 'name' => $name],
+            ['resources' => (string) $course->getKey(), 'name' => $name, 'modules' => (string) json_encode($modules)],
             ['Accept' => 'application/json'],
         );
     }
