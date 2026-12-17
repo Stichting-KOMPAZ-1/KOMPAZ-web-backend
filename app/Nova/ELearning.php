@@ -282,11 +282,19 @@ class ELearning extends Resource implements NestedResource
         return [
             Actions\EditResource::for(self::class),
 
+            app(Actions\DuplicateELearning::class)->sole(),
+
             // The link and QR code an organization hands its people (KOM-95).
             app(Actions\ShareELearning::class),
 
             app(Actions\DeleteELearning::class)->sole(),
         ];
+    }
+
+    /** Off because Nova's own copies the form and none of the chapters: {@see Actions\DuplicateELearning}. */
+    public function authorizedToReplicate(Request $request): bool
+    {
+        return false;
     }
 
     /** Off for the reason a module's is: the deletion warning is the product's, not Nova's. */
