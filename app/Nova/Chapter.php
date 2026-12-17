@@ -170,6 +170,16 @@ class Chapter extends Resource implements NestedResource
      */
     public function actions(NovaRequest $request): array
     {
-        return [Actions\EditResource::for(self::class)];
+        return [
+            Actions\EditResource::for(self::class),
+
+            app(Actions\DuplicateChapter::class)->sole(),
+        ];
+    }
+
+    /** Off because Nova's own copies the form and not what is under it: {@see Actions\DuplicateChapter}. */
+    public function authorizedToReplicate(Request $request): bool
+    {
+        return false;
     }
 }

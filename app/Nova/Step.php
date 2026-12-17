@@ -10,6 +10,7 @@ use App\Nova\Breadcrumbs\NestedResource;
 use App\Support\Access\OrganizationAccess;
 use App\Support\Modules\ContentRules;
 use Illuminate\Contracts\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
 use Laravel\Nova\Actions\Action;
 use Laravel\Nova\Fields\BelongsTo;
 use Laravel\Nova\Fields\Field;
@@ -137,6 +138,16 @@ class Step extends Resource implements NestedResource
      */
     public function actions(NovaRequest $request): array
     {
-        return [Actions\EditResource::for(self::class)];
+        return [
+            Actions\EditResource::for(self::class),
+
+            app(Actions\DuplicateStep::class)->sole(),
+        ];
+    }
+
+    /** Off because Nova's own copies the form and not what is under it: {@see Actions\DuplicateStep}. */
+    public function authorizedToReplicate(Request $request): bool
+    {
+        return false;
     }
 }
