@@ -638,7 +638,7 @@ final class ModulePanelTest extends TestCase
             $this->assertIsArray($row, $listing);
             $this->assertFalse($row['authorizedToUpdate'], $listing);
             $this->assertIsArray($row['actions'], $listing);
-            $this->assertSame(['Bewerken'], array_column($row['actions'], 'name'), $listing);
+            $this->assertSame(['Bewerken', 'Dupliceren'], array_column($row['actions'], 'name'), $listing);
         }
     }
 
